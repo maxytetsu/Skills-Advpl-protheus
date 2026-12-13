@@ -421,6 +421,36 @@ O que deu certo nesse desenho:
   apagar.
 
 
+### Espelho do ERP para BI: o que a revisão pegou no lado de fora do Protheus
+
+Lições de um espelho de SC5/SC6 num banco externo, servido a uma ferramenta de BI por API. Não é
+ADVPL, mas decide se o número que o gestor vê está certo.
+
+- **Apagar e recriar os itens a cada leitura troca a identidade.** O BI que carrega só o que
+  mudou recebe itens com código novo e passa a contar em dobro. Atualize no lugar pela chave
+  natural (filial, pedido, item). Grave só quando algo mudou. Marque como excluído o item que
+  sumiu, sem apagar.
+- **Compare números na escala da coluna.** O Protheus manda 6 casas e a coluna guarda 4: sem
+  arredondar antes de comparar, todo item parece alterado em toda leitura, e a carga de
+  atualização vira carga completa.
+- **"Alterado em" só em mudança real.** Uma coluna atualizada automaticamente a cada gravação
+  anda a cada sincronização, mesmo sem mudança. Use uma data própria, gravada só quando um campo
+  de negócio muda, quando o registro é excluído e quando volta.
+- **Carga de atualização paginada por id perde alterações.** Se a leitura filtra "alterado desde"
+  mas pagina por id, uma linha já lida e alterada durante a leitura nunca volta. Ordene e pagine
+  por (data de alteração, id) com cursor, e oriente o consumidor a pedir a partir da maior data
+  recebida menos alguns minutos, gravando por id.
+- **Exclusão precisa chegar ao consumidor.** Apagar o espelho quando o pedido é excluído faz o BI
+  guardar o pedido para sempre. Marque `excluido` no cabeçalho e nos itens e publique isso na
+  carga de atualização. As telas internas passam a ignorar os excluídos.
+- **Migration em tabela grande:** coluna nova anulável é instantânea no MySQL 8 e no MariaDB.
+  Um `UPDATE` de preenchimento na tabela toda segura bloqueio de cada linha numa transação só e
+  pode travar a sincronização. Prefira não preencher (a primeira carga completa cobre) ou
+  preencher em lotes fora da janela.
+- **Auditoria que cresce sem freio:** gravar uma linha por chamada recusada pelo limite deixa um
+  cliente em laço encher o banco. Agregue as recusas por minuto e apague o histórico antigo.
+
+
 ---
 
 ## Parte 2 — Observado no build 7.00.240223P (validar no seu ambiente)
