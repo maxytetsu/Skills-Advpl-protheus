@@ -368,6 +368,59 @@ repositório antes de mandar compilar.
   novo vira configuração. Só processo novo (outra rotina) pede compilação.
 
 
+### Motor genérico de campos (de-para sem recompilar): erros que a revisão pegou
+
+Desenho: o sistema externo manda `CAMPOS: [{"campo":"C5_XXXX","valor":"texto"}]` no cabeçalho e
+nos itens, e uma rotina genérica confere cada campo e o acrescenta ao vetor do `MSExecAuto`. Uma
+revisão independente, feita antes de compilar, pegou estes pontos:
+
+- **Campos de sistema passavam.** Bloquear só `_FILIAL` e a lista do núcleo não basta:
+  `XX_USERLGI`, `XX_USERLGA`, `XX_MSEXP`, `XX_HREXPO`, `XX_MSIDENT`, `XX_MSBLQL` e `XX_MSFIL`
+  são reais, tipo C, não virtuais e têm o prefixo da tabela. Sem um bloqueio pelo sufixo, dava
+  para forjar o log de inclusão ou mexer na marca de exportação.
+- **"Gravado" sem ter gravado.** O resultado campo a campo saía como "gravado" mesmo com
+  `lMsErroAuto` verdadeiro, ou quando o `MSExecAuto` nem rodou (alteração com o registro não
+  encontrado). Só marque "gravado" depois de o documento entrar. Antes disso, é "aceito".
+- **Um campo ainda derruba o documento inteiro.** Conferir existência, contexto, tipo, tamanho e
+  `X3_CBOX` não pega a validação contra outra tabela (`X3_VALID`, `ExistCpo`, F3). Exemplo:
+  código de transportadora inexistente. Nunca avalie a expressão do dicionário com um valor
+  recebido (seria execução de código vindo de fora). Teste cada campo novo numa simulação sem
+  gravar e num documento de teste no ambiente de desenvolvimento, antes de liberar em produção.
+- **Campo só de visualização** (`X3_VISUAL = "V"`) também não pode entrar, além do virtual
+  (`X3_CONTEXT = "V"`).
+- **Número arredondado sem avisar.** `Round(Val(cTxt), nDec)` corta casas a mais em silêncio.
+  Avise quando arredondar e reserve uma posição para o sinal de menos no limite de dígitos.
+- **Texto devolvido no JSON.** `FWJsonSerialize` não escapa aspas nem quebras de linha. Limpe
+  caracteres de controle e aspas de tudo que volta ao cliente, inclusive o nome do campo
+  recusado e os títulos lidos do SX3.
+- **A simulação tem de seguir a mesma regra da gravação.** A primeira versão simulava com o
+  vetor vazio e dizia "válido" para campos que a rotina já preenche (e que seriam ignorados na
+  gravação de verdade). Na simulação, use um vetor com os campos que o código monta.
+
+O que deu certo nesse desenho:
+- Sem a lista `CAMPOS` no JSON, a rotina sai antes de qualquer leitura de parâmetro ou de área,
+  e o documento fica idêntico ao de antes. O motor pode ir para produção antes de alguém usar.
+- Parâmetro com as tabelas liberadas e outro com os campos proibidos: o TI do cliente mantém o
+  veto sem recompilar.
+- Diff só com linhas acrescentadas no fonte grande. Fica fácil revisar e voltar atrás.
+
+### Leitura para BI e sincronização: erros encontrados
+
+- **Um token só para ler e gravar.** Se o mesmo token do REST que inclui pedidos e clientes for
+  entregue ao time de BI, ele consegue gravar no ERP. Para BI, use um fonte só de leitura, com
+  token próprio, lista fixa de campos, paginação e data validada no formato `AAAAMMDD`.
+- **Filial concatenada duas vezes na chave.** `DbSeek(xFilial("SC5") + QRY->FILIAL + QRY->NUM)`
+  nunca acha nada. A situação calculada a partir do registro posicionado fica sempre no valor
+  padrão, e ninguém percebe. A chave leva a filial uma vez só.
+- **`TOP 200` sem paginação.** O consumidor lê só a primeira página e "faltam" registros. Pagine
+  por chave (última chave lida), com limite e indicação de que há mais.
+- **Carga incremental com a premissa errada.** Pedido muda depois de criado (liberação, nota,
+  eliminação de resíduo) e item de nota é apagado no cancelamento. Filtrar só por data de
+  inclusão perde alterações e nunca remove o que foi apagado. Releia uma janela (30 a 60 dias),
+  mande também os registros com `D_E_L_E_T_ = '*'` e marque como excluído do lado de fora, sem
+  apagar.
+
+
 ---
 
 ## Parte 2 — Observado no build 7.00.240223P (validar no seu ambiente)
@@ -400,3 +453,9 @@ comportamento pode ser diferente — use como pista de diagnóstico, não como r
 > **Outra lição de método (integração REST)**: a primeira hipótese para um HTTP 500 foi "o
 > método não foi compilado", e estava errada. O log do console do AppServer (THREAD ERROR, com a
 > função e a linha) mostrou a causa em minutos. Peça o trecho do console antes de mexer no fonte.
+
+> **Lição de método (revisão independente)**: o código do motor genérico foi escrito por um
+> agente e revisado por outro, que não viu a conclusão do primeiro, só o código e as regras deste
+> repositório. A revisão achou um bloqueador (campos de sistema aceitos) e dois pontos
+> importantes que os testes e a leitura de quem escreveu não pegaram. Em fonte que não dá para
+> compilar no momento, peça sempre uma segunda leitura antes de mandar compilar.
