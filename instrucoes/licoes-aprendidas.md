@@ -216,6 +216,158 @@ próprio `JOIN` (`... JOIN SC6 ON ... AND SC6.D_E_L_E_T_ = ' '`). Ao copiar uma 
 | Colisão entre usuários simultâneos | Tabela temporária com nome fixo | Sufixo de sessão/`GetNextAlias()` |
 | `Sleep()` fixo antes de `Activate()` | "Gambiarra" de timing | Remover; tratar a causa real |
 
+### Integração REST (WSRESTFUL + `MSExecAuto`) com sistemas externos: erros
+
+Lições de uma integração real entre um sistema web (CRM) e o Protheus, com endpoints
+`WSRESTFUL` próprios que gravam por `MSExecAuto` (pedido, orçamento, cliente, fornecedor).
+
+#### Ler propriedade que não veio no JSON derruba a thread
+
+`oJson:CAMPO` numa chave que não existe no objeto estoura `invalid property CAMPO` (THREAD
+ERROR): o `ValType()` nem chega a rodar, a própria leitura já falha. Sempre teste antes:
+
+```advpl
+If AttIsMemberOf(oJson, "CAMPO")
+    cCampo := AllTrim(cValToChar(oJson:CAMPO))
+EndIf
+```
+
+Bônus: com todo campo novo opcional, o sistema externo pode publicar a versão que já manda o
+campo **antes** de o Protheus recompilar o fonte. Os dois lados sobem em qualquer ordem.
+
+#### `null` não é a mesma coisa que `""` no JSON
+
+- `null` desserializa como `Nil` (`ValType() == "U"`): o teste de existência pula o campo e ele
+  nem chega ao `MSExecAuto`.
+- `""` desserializa como caractere de verdade: o campo entra no vetor com valor vazio e a
+  validação do Protheus recusa (exemplo real: tabela de preço vazia virou "Tabela Inativa").
+
+Combine com o outro lado: **sem valor = `null`**, nunca string vazia, a não ser que o fonte
+trate `Empty()` de propósito.
+
+#### `RpcSetEnv`/`RpcClearEnv` por requisição num job REST que já abre ambiente
+
+Abrir e fechar ambiente em cada `WSMETHOD` (`RpcSetType(3)`, `Reset Environment`,
+`RpcSetEnv(...)`, `RpcClearEnv()`) deu THREAD ERROR
+`Chamada indevida de encerramento de ambiente on RPCCLEARENV` quando o job do REST já sobe com o
+ambiente configurado (`Environment=` no INI). O `RpcClearEnv()` roda mesmo quando o `RpcSetEnv()`
+não abriu nada. Correção: não abrir nem fechar ambiente no método quando o job já entrega o
+ambiente pronto, e montar o filtro de filial pelo valor recebido na requisição. Confira como o
+job do seu AppServer sobe antes de copiar um fonte de outro ambiente: cada um pede um padrão.
+
+#### Número da rotina (`GetSxeNum`) e cabeçalho órfão quando o `MSExecAuto` falha
+
+Com `GetSxeNum` + `MSExecAuto` + `RollBackSX8()` no erro, uma falha de regra de negócio (TES
+bloqueada, item inconsistente) **deixou o cabeçalho gravado** sem os itens, pois a rotina
+padrão não desfez o cabeçalho naquele ambiente. O `RollBackSX8()` só devolveu a reserva: a
+tentativa seguinte pegou o mesmo número e colidiu (`JAGRAVADO`). O que ajudou:
+- antes de incluir, procurar se aquele documento externo já foi gravado (campo próprio com o
+  id externo) e devolver o número existente (idempotência, também resolve o reenvio depois de
+  tempo esgotado);
+- envolver o `MSExecAuto` em `Begin Transaction` com `DisarmTransaction()` no erro, como no
+  exemplo do `FINA050` acima;
+- depois de falhas repetidas, conferir se ficou cabeçalho sem item.
+
+#### Campo opcional nunca pode derrubar o documento inteiro
+
+Exemplo real: UF e município de prestação de serviço enviados no pedido. Se o município não
+existir na `CC2`, a validação do campo recusa o **pedido inteiro**. Confira antes e, se não
+passar, mande o pedido sem o campo e devolva um aviso:
+
+```advpl
+cDescMun := AllTrim(Posicione("CC2", 1, xFilial("CC2") + PadR(cUf, TamSX3("CC2_EST")[1]) + ;
+            PadR(cMun, TamSX3("CC2_CODMUN")[1]), "CC2_MUN"))
+If Empty(cDescMun)
+    cAviso += "Municipio " + cUf + "/" + cMun + " nao encontrado na CC2: nao enviado. "
+Else
+    aAdd(aCabec, {"C5_ESTPRES", PadR(cUf,  TamSX3("C5_ESTPRES")[1]), Nil})
+    aAdd(aCabec, {"C5_MUNPRES", PadR(cMun, TamSX3("C5_MUNPRES")[1]), Nil})
+EndIf
+```
+
+Devolva `aviso` separado de `erro` na resposta JSON: o pedido entra, e o outro sistema registra
+o que ficou de fora.
+
+#### Campos customizados mudam de base para base
+
+- `SELECT` com campos customizados de outra base deu `Invalid column name`. `SELECT TABELA.*`
+  "resolveu", mas levou 34 s e HTTP 500 intermitente numa SA1 com mais de 300 colunas. Use uma
+  lista explícita de campos padrão e só inclua campo customizado depois de `FieldPos() > 0`.
+- Para um campo cujo nome muda em cada base, uma lista de nomes candidatos ("o primeiro que
+  existir") pode escolher o campo errado quando a base tem mais de um. Prefira um parâmetro com
+  o nome do campo (`SuperGetMV("MV_XXXX", .F., "")`) conferido com `FieldPos`, e use a lista só
+  como último recurso.
+- Tamanho sempre por `TamSX3`, nunca fixo: o tamanho muda entre releases.
+
+#### Texto em campo caractere: `Left()` corta sem avisar
+
+Mensagens e observações vindas de fora podem ser maiores que o campo. Confira o tipo
+(`GetSx3Cache(cCampo, "X3_TIPO")`): memo (`M`) recebe o texto inteiro e com quebras de linha;
+caractere precisa de quebras trocadas por espaço e de corte no `TamSX3`. Quando cortar, devolva
+aviso. Nunca guarde um id que precisa ser lido de volta no meio de um texto livre: use um campo
+próprio para o id externo.
+
+#### Filial: não chute se a tabela é compartilhada ou exclusiva
+
+- Uma consulta sem filtro de filial devolveu `F4_FILIAL` vazio e "parecia" tabela compartilhada.
+  Não era: faltava o filtro. Quem diz é a `SX2` (`X2_MODO`), e `xFilial(cAlias)` já resolve
+  (`""` = compartilhada).
+- Quando um mesmo AppServer atende várias filiais, a filial do filtro vem da requisição, mas só
+  filtre se `xFilial(cAlias)` não for vazio:
+
+```advpl
+Static Function FiltroFil(cAlias, cCampo, cFilReq)
+    Local cRet := ""
+    If !Empty(AllTrim(xFilial(cAlias))) .And. !Empty(cFilReq)
+        cRet := " AND " + cCampo + " = '" + StrTran(AllTrim(cFilReq), "'", "''") + "' "
+    EndIf
+Return cRet
+```
+
+- Bloqueio por filial (TES bloqueada só numa filial, erro `REGBLOQ`) não aparece numa
+  sincronização feita sem contexto de filial. Sincronize por filial quando o bloqueio depender
+  dela.
+
+#### Nomes de método REST também têm 10 caracteres significativos
+
+Dois `WSMETHOD POST` com nomes que começam igual (ex.: `conpedven` e `conpedvendas`) colidem
+no nome interno `POST_CONPE...` e geram `Method ... is redefined`. Vale também para
+`Static Function` no mesmo fonte (ex.: `FiltroXFilial` e `FiltroXFilialCliente`). Antes de
+criar um nome, procure no fonte quem começa com os mesmos 10 caracteres.
+
+#### Entregar o fonte sem estragar a codificação
+
+O fonte é CP-1252. No Windows, `git show ...:FONTE.prw > arquivo` no **PowerShell** regrava o
+arquivo em outra codificação e estraga os acentos. Grave pelo Git Bash (ou por `git archive`),
+confira com `file` e compare o MD5 sem `\r` (`tr -d '\r' < FONTE.prw | md5sum`) com o do
+repositório antes de mandar compilar.
+
+### Integração REST (WSRESTFUL + `MSExecAuto`): o que deu certo
+
+- **`MSExecAuto` em vez de gravar direto na tabela**: o registro passa pelas mesmas validações e
+  gatilhos de quem digita na tela. É mais lento e pode recusar por regra de negócio, e isso é o
+  certo.
+- **Procurar duplicado antes de incluir**: cliente e fornecedor procurados pelo CNPJ/CPF antes
+  do `MSExecAuto`. Se existir, devolve o código existente (HTTP 409) sem incluir outro.
+- **Id externo em campo próprio** (`XX_XIDEXT`), gravado na inclusão e usado para conferir,
+  reenviar e casar o documento. Nunca dependa de achar o id dentro de um texto.
+- **Idempotência no reenvio**: se o mesmo id externo já tem documento, devolve o número que já
+  existe. Tempo esgotado do lado de fora deixa de gerar duplicado.
+- **`Begin Sequence`/`Recover` em volta da query**: o erro de SQL volta no corpo da resposta em
+  vez de um HTTP 500 cego, e o diagnóstico fica muito mais rápido.
+- **Resposta com `status`, `msg` e `aviso`**: erro impede o documento; aviso informa o que ficou
+  de fora sem impedir.
+- **Um fonte só para várias releases**: recurso que só existe numa release nova entra com
+  checagem em tempo de execução e caminho alternativo, nunca dois fontes. Nada removido das
+  releases novas (gravação direta no SX3, campos concatenados antigos, CTREE em temporária).
+- **Mapeamento de campos sem recompilar** (desenho recomendado): o sistema externo manda
+  `{"campos": {"C5_XXXX": "valor"}}`, e uma rotina genérica confere cada campo no SX3, bloqueia
+  campos de sistema e do núcleo (filial, número, cliente, preço, TES), converte pelo `X3_TIPO`,
+  ordena por `X3_ORDEM` e devolve o resultado campo a campo. Um parâmetro lista as tabelas
+  liberadas e outro os campos proibidos, assim o TI do cliente mantém o veto. Campo customizado
+  novo vira configuração. Só processo novo (outra rotina) pede compilação.
+
+
 ---
 
 ## Parte 2 — Observado no build 7.00.240223P (validar no seu ambiente)
@@ -237,7 +389,14 @@ comportamento pode ser diferente — use como pista de diagnóstico, não como r
 | `FWmBrowse:AddLegend` com `"CYAN"`/`"AQUA"` | Linha sem cor | Usar `"GREEN"`, `"YELLOW"`, `"BLUE"`, `"RED"` |
 | `TRY_CONVERT` no SQL Server | Não suportado (nível de compatibilidade < 110) | `ISDATE()` + `CONVERT()` |
 | Campos que "deveriam existir" (`E2_TIPOPAG`, `F1_USERGI`) | Não existiam no dicionário | Conferir SX3 antes; log de inclusão via tabela de auditoria |
+| Parâmetro `cFilial` na lista de parâmetros de `Static Function`/`WSMETHOD` | `C2003 Syntax Error` na declaração, sempre na mesma linha, por várias compilações (como `Local` no corpo, não dava erro) | Renomear o parâmetro (`cFilQry`); `cFilial` é variável reservada |
+| `.prw` só com `WSRESTFUL`/`WSMETHOD`, sem nenhuma `User Function` | Compilou sem erro e os métodos davam 404 do `HTTPREST` (suspeita, comparando com um fonte que funcionava; não confirmada isoladamente) | Incluir `User Function NOMEDOFONTE()` vazia no topo, como o fonte de referência |
+| Rotina padrão de orçamento por `MSExecAuto` | Em falha de validação, o cabeçalho ficou gravado sem os itens | Idempotência pelo id externo + transação com `DisarmTransaction()` + conferência de cabeçalho sem item |
 
 > **Lição de método**: no caso do `NOFUNCW`, a primeira hipótese (nome longo demais) parecia
 > razoável e estava errada — renomear não resolveu. Teste cada hipótese isoladamente antes de
 > registrá-la como causa raiz.
+
+> **Outra lição de método (integração REST)**: a primeira hipótese para um HTTP 500 foi "o
+> método não foi compilado", e estava errada. O log do console do AppServer (THREAD ERROR, com a
+> função e a linha) mostrou a causa em minutos. Peça o trecho do console antes de mexer no fonte.
