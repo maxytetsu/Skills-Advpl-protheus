@@ -435,3 +435,4 @@ Return lRetorno
 - `references/funcoes-advpl.md` — Referência completa de +100 funções com sintaxe e exemplos
 - `references/modelo2-modelo3.md` — Templates completos de Modelo2 e Modelo3
 - `references/relatorios-advpl.md` — Template completo de relatório com SetPrint/RptStatus/SQL
+- `references/protheus-12-1-2610.md` — Release 12.1.2610: datas, novidades, antes e depois, o que parou e os 340 relatórios legados bloqueados com a User Function do pacote "Relatórios do Legado" (consulte antes de mexer em relatório FINR/MATR/COMR/CTBR/ATFR/CNTR/PCOR/GCPR ou em PIS/COFINS a partir de 2027)

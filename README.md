@@ -16,6 +16,7 @@ instrucoes/
   template-CLAUDE-projeto.md → modelo de CLAUDE.md para o seu workspace
 skills/
   advpl-dev/                 → referência da linguagem: sintaxe, +100 funções, Modelo2/3, relatórios
+                               + release 12.1.2610 (relatórios legados bloqueados e como voltar a usar)
   advpl-tlpp/                → 20 skills: MVC, REST TLPP, FWRest, pontos de entrada, query builder,
                                code review, SQL review/otimização, refatoração, migração AdvPL→TLPP,
                                testes TIR, documentação, conversão UTF-8→CP-1252...
